@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bet-Ter | Donde apuestan los que no apuestan.</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] },
+                    colors: {
+                        slate: { 850: '#151e2e', 900: '#0f172a', 950: '#080c14' },
+                        emerald: { 450: '#10b981' }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+        .odd-btn { transition: all 0.15s ease; }
+        .odd-btn:active:not(:disabled) { transform: scale(0.97); }
+        .odd-btn.selected {
+            background-color: #10b981 !important;
+            border-color: #34d399 !important;
+            color: #022c22 !important;
+            box-shadow: 0 0 12px rgba(16, 185, 129, 0.35);
+        }
+        .odd-btn.selected .odd-label { color: #064e3b !important; }
+        .odd-btn.selected .odd-val { color: #022c22 !important; }
+        #mobile-slip-drawer { transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans antialiased min-h-screen flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
+
+    <!-- AUTH OVERLAY (LOGIN / REGISTRO SIN CORREO) -->
+    <div id="auth-overlay" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 backdrop-blur-md">
+        <div class="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl shadow-black/60">
+            <div class="flex items-center gap-3 mb-6">
+                <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-900/40">
+                    <svg class="w-6 h-6 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M7.73 9.728a6.726 6.726 0 002.748 1.35m8.272-6.842V4.5c0 2.108-.966 3.99-2.48 5.228m2.48-5.492a46.32 46.32 0 012.916.52 6.003 6.003 0 01-5.395 4.972m0 0a6.726 6.726 0 01-2.749 1.35m0 0a6.772 6.772 0 01-3.044 0"></path>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="font-extrabold text-2xl text-white leading-none">Bet<span class="text-emerald-400">-Ter</span></h1>
+                    <p id="auth-group-info" class="text-xs text-slate-400 mt-1">Grupo cerrado · Máx. 20 jugadores</p>
+                </div>
+            </div>
+
+            <!-- Tabs -->
+            <div class="grid grid-cols-2 gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 mb-5">
+                <button id="auth-tab-login" onclick="setAuthMode('login')" class="py-2 rounded-lg text-sm font-bold bg-slate-800 text-white transition">Entrar</button>
+                <button id="auth-tab-register" onclick="setAuthMode('register')" class="py-2 rounded-lg text-sm font-bold text-slate-400 hover:text-white transition">Crear cuenta</button>
+            </div>
+
+            <form id="auth-form" onsubmit="handleAuthSubmit(event)" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-400 mb-1.5">Nombre de usuario</label>
+                    <input id="auth-username" type="text" required minlength="2" maxlength="24" placeholder="Ej. carlos_capi"
+                        class="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-xl px-4 py-2.5 text-sm text-white outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-400 mb-1.5">Contraseña</label>
+                    <input id="auth-password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres"
+                        class="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-xl px-4 py-2.5 text-sm text-white outline-none">
+                </div>
+                <div id="auth-avatar-field" class="hidden">
+                    <label class="block text-xs font-semibold text-slate-400 mb-1.5">Foto de perfil (opcional)</label>
+                    <input id="auth-avatar" type="file" accept="image/png,image/jpeg,image/webp,image/gif"
+                        class="w-full text-xs text-slate-400 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-slate-800 file:text-emerald-400 hover:file:bg-slate-700 cursor-pointer">
+                </div>
+
+                <p id="auth-error" class="hidden text-xs font-semibold text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2"></p>
+
+                <button id="auth-submit-btn" type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-emerald-950/50 transition active:scale-[0.98]">
+                    Iniciar sesión
+                </button>
+            </form>
+            <p class="text-[11px] text-slate-500 text-center mt-5">Sin correos ni registros externos. Saldo reiniciado el día 1 de cada mes.</p>
+        </div>
+    </div>
+
+    <!-- HEADER -->
+    <header class="sticky top-0 z-40 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16 gap-3">
+                <div class="flex items-center gap-2.5 shrink-0 cursor-pointer" onclick="switchTab('cartelera')">
+                    <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-900/40">
+                        <svg class="w-5 h-5 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.503-1.125-1.125-1.125h-.871M7.5 18.75v-3.375c0-.621.504-1.125 1.125-1.125h.872m5.007 0H9.497m5.007 0a7.454 7.454 0 01-.982-3.172M9.497 14.25a7.454 7.454 0 00.981-3.172M5.25 4.236c-.982.143-1.954.317-2.916.52A6.003 6.003 0 007.73 9.728M5.25 4.236V4.5c0 2.108.966 3.99 2.48 5.228M5.25 4.236V2.721C7.456 2.41 9.71 2.25 12 2.25c2.291 0 4.545.16 6.75.47v1.516M7.73 9.728a6.726 6.726 0 002.748 1.35m8.272-6.842V4.5c0 2.108-.966 3.99-2.48 5.228m2.48-5.492a46.32 46.32 0 012.916.52 6.003 6.003 0 01-5.395 4.972m0 0a6.726 6.726 0 01-2.749 1.35m0 0a6.772 6.772 0 01-3.044 0"></path>
+                        </svg>
+                    </div>
+                    <div class="leading-tight">
+                        <span class="font-extrabold text-lg tracking-tight text-white">Bet<span class="text-emerald-400">-Ter</span></span>
+                        <span id="header-season" class="block text-[10px] font-medium text-slate-400 uppercase tracking-wider">Cumple Abu Encarna</span>
+                    </div>
+                </div>
+
+                <nav class="hidden md:flex items-center gap-1 bg-slate-950/70 p-1 rounded-xl border border-slate-800">
+                    <button onclick="switchTab('cartelera')" data-tab="cartelera" class="nav-tab px-4 py-2 rounded-lg text-sm font-semibold transition-all bg-slate-800 text-white shadow-sm">Cartelera</button>
+                    <button onclick="switchTab('mis-apuestas')" data-tab="mis-apuestas" class="nav-tab px-4 py-2 rounded-lg text-sm font-semibold transition-all text-slate-400 hover:text-white flex items-center gap-1.5">
+                        Mis Apuestas
+                        <span id="nav-pending-badge" class="hidden px-1.5 py-0.5 text-[10px] font-bold bg-emerald-500/20 text-emerald-400 rounded-full">0</span>
+                    </button>
+                    <button onclick="switchTab('ranking')" data-tab="ranking" class="nav-tab px-4 py-2 rounded-lg text-sm font-semibold transition-all text-slate-400 hover:text-white">Ranking del Grupo</button>
+                </nav>
+
+                <!-- User profile & Balance -->
+                <div class="flex items-center gap-2.5 shrink-0">
+                    <div class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5">
+                        <div class="text-right leading-none">
+                            <span id="header-username" class="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold truncate max-w-[90px]">Jugador</span>
+                            <span id="header-balance" class="text-sm sm:text-base font-extrabold text-emerald-400 tabular-nums">1.000,00 €</span>
+                        </div>
+                        <label title="Cambiar foto de perfil" class="cursor-pointer shrink-0">
+                            <input type="file" accept="image/*" class="hidden" onchange="uploadNewAvatar(event)">
+                            <div id="header-avatar" class="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-extrabold text-xs overflow-hidden border border-slate-700">?</div>
+                        </label>
+                    </div>
+                    <button onclick="logout()" title="Cerrar sesión" class="p-2 rounded-xl bg-slate-950 hover:bg-rose-500/15 border border-slate-800 hover:border-rose-500/30 text-slate-400 hover:text-rose-400 transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex md:hidden items-center gap-1 pb-2.5 overflow-x-auto no-scrollbar">
+                <button onclick="switchTab('cartelera')" data-tab="cartelera" class="nav-tab flex-1 text-center whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white">Cartelera</button>
+                <button onclick="switchTab('mis-apuestas')" data-tab="mis-apuestas" class="nav-tab flex-1 text-center whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 flex items-center justify-center gap-1">
+                    Mis Apuestas
+                    <span id="nav-pending-badge-mobile" class="hidden px-1.5 py-0.5 text-[10px] font-bold bg-emerald-500/20 text-emerald-400 rounded-full">0</span>
+                </button>
+                <button onclick="switchTab('ranking')" data-tab="ranking" class="nav-tab flex-1 text-center whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400">Ranking</button>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
+        <!-- CARTELERA -->
+        <section id="view-cartelera" class="view-section">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div class="lg:col-span-8 space-y-5">
+                    <div class="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-slate-850 to-emerald-950/50 border border-slate-800 p-5 sm:p-6">
+                        <div class="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2 mb-2">
+                                    <div id="data-source-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold uppercase tracking-wider">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                                        Conectando con ESPN...
+                                    </div>
+                                    <button onclick="loadLiveEvents(true)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-emerald-400 text-[11px] font-semibold transition">
+                                        Actualizar
+                                    </button>
+                                </div>
+                                <h1 class="text-xl sm:text-2xl font-extrabold text-white tracking-tight">Eventos destacados de hoy</h1>
+                                <p class="text-xs sm:text-sm text-slate-400 mt-1">Saldo ficticio compartido con el grupo. Se reinicia el día 1 de cada mes.</p>
+                            </div>
+                            <div class="flex items-center gap-3 shrink-0 bg-slate-950/60 border border-slate-800/80 rounded-xl px-4 py-2.5">
+                                <div>
+                                    <span class="block text-[10px] uppercase tracking-wider text-slate-400">Tu posición</span>
+                                    <span id="banner-rank" class="text-lg font-extrabold text-white">#-</span>
+                                </div>
+                                <div class="h-8 w-px bg-slate-800"></div>
+                                <div>
+                                    <span class="block text-[10px] uppercase tracking-wider text-slate-400">En juego</span>
+                                    <span id="banner-open-bets" class="text-lg font-extrabold text-emerald-400">0</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" id="sport-filters"></div>
+                    <div id="events-container" class="space-y-4"></div>
+                </div>
+
+                <aside class="hidden lg:block lg:col-span-4 sticky top-24">
+                    <div id="desktop-slip-container" class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl shadow-black/30"></div>
+                </aside>
+            </div>
+        </section>
+
+        <!-- MIS APUESTAS -->
+        <section id="view-mis-apuestas" class="view-section hidden">
+            <div class="max-w-4xl mx-auto space-y-5">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                        <h2 class="text-2xl font-extrabold text-white tracking-tight">Mis Apuestas</h2>
+                        <p class="text-sm text-slate-400">Apuestas guardadas en la temporada actual.</p>
+                    </div>
+                    <div class="inline-flex bg-slate-900 border border-slate-800 p-1 rounded-xl self-start sm:self-auto">
+                        <button onclick="switchBetsSubtab('pendientes')" id="subtab-pendientes" class="px-4 py-1.5 rounded-lg text-sm font-semibold bg-slate-800 text-white transition">Pendientes (<span id="count-pendientes">0</span>)</button>
+                        <button onclick="switchBetsSubtab('resueltas')" id="subtab-resueltas" class="px-4 py-1.5 rounded-lg text-sm font-semibold text-slate-400 hover:text-white transition">Resueltas (<span id="count-resueltas">0</span>)</button>
+                    </div>
+                </div>
+                <div id="bets-list-container" class="space-y-4"></div>
+            </div>
+        </section>
+
+        <!-- RANKING -->
+        <section id="view-ranking" class="view-section hidden">
+            <div class="max-w-4xl mx-auto space-y-5">
+                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                    <div>
+                        <h2 class="text-2xl font-extrabold text-white tracking-tight">Ranking del Grupo</h2>
+                        <p id="ranking-season-subtitle" class="text-sm text-slate-400">Clasificación mensual en tiempo real.</p>
+                    </div>
+                    <div class="text-xs text-slate-400 bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl">
+                        Reinicio mensual automático · <span class="text-emerald-400 font-semibold">1.000,00 €</span>
+                    </div>
+                </div>
+                <div id="ranking-podium" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl shadow-black/20">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="bg-slate-950/60 border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                    <th class="py-3.5 px-4 text-center w-16">Pos.</th>
+                                    <th class="py-3.5 px-4">Jugador</th>
+                                    <th class="py-3.5 px-4 text-right">Balance</th>
+                                    <th class="py-3.5 px-4 text-right">% Acierto</th>
+                                    <th class="py-3.5 px-4 text-right">ROI</th>
+                                    <th class="py-3.5 px-4 text-center">Racha</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ranking-table-body" class="divide-y divide-slate-800/70 text-sm"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Mobile Sticky Bar -->
+    <div id="mobile-slip-bar" class="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 p-3 shadow-2xl">
+        <button onclick="toggleMobileSlip(true)" class="w-full flex items-center justify-between bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl px-4 py-3 transition">
+            <div class="flex items-center gap-2.5">
+                <span id="mobile-slip-count" class="w-6 h-6 rounded-full bg-slate-950 text-emerald-400 text-xs font-extrabold flex items-center justify-center">0</span>
+                <span class="text-sm font-extrabold">Boleto de Apuestas</span>
+            </div>
+            <span id="mobile-slip-odds" class="text-sm font-extrabold tabular-nums">Vacío</span>
+        </button>
+    </div>
+
+    <div id="mobile-slip-overlay" onclick="toggleMobileSlip(false)" class="lg:hidden fixed inset-0 z-50 bg-black/70 hidden"></div>
+    <div id="mobile-slip-drawer" class="lg:hidden fixed bottom-0 inset-x-0 z-50 bg-slate-900 border-t border-slate-700 rounded-t-3xl max-h-[88vh] flex flex-col translate-y-full shadow-2xl">
+        <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+            <span class="text-sm font-bold text-slate-300">Tu Boleto</span>
+            <button onclick="toggleMobileSlip(false)" class="p-1.5 rounded-lg bg-slate-800 text-slate-300">✕</button>
+        </div>
+        <div id="mobile-slip-container" class="overflow-y-auto flex-1"></div>
+    </div>
+
+    <!-- Extra Markets Modal -->
+    <div id="markets-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/75">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div class="flex items-start justify-between p-5 border-b border-slate-800 bg-slate-950/50">
+                <div>
+                    <span id="modal-event-meta" class="text-[11px] font-bold uppercase tracking-wider text-emerald-400"></span>
+                    <h3 id="modal-event-title" class="text-lg sm:text-xl font-extrabold text-white mt-0.5"></h3>
+                </div>
+                <button onclick="closeMarketsModal()" class="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div id="modal-markets-body" class="p-5 overflow-y-auto space-y-5"></div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="fixed top-20 right-4 z-[60] flex flex-col gap-2 max-w-xs w-full pointer-events-none"></div>
+
+    <script>
+        const TOKEN_KEY = 'better_auth_token';
+        let authMode = 'login';
+
+        const ESPN_FEEDS = [
+            { sport: 'Fútbol', league: 'LaLiga', url: 'https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard', hasDraw: true },
+            { sport: 'Fútbol', league: 'Champions League', url: 'https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard', hasDraw: true },
+            { sport: 'Fútbol', league: 'Premier League', url: 'https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard', hasDraw: true },
+            { sport: 'Baloncesto', league: 'NBA', url: 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard', hasDraw: false },
+            { sport: 'MMA', league: 'UFC', url: 'https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard', hasDraw: false }
+        ];
+
+        const SPORTS = [
+            { id: 'Todos', label: 'Todos', icon: '🔥' },
+            { id: 'Fútbol', label: 'Fútbol', icon: '⚽' },
+            { id: 'Baloncesto', label: 'Baloncesto', icon: '🏀' },
+            { id: 'Tenis', label: 'Tenis', icon: '🎾' },
+            { id: 'MMA', label: 'MMA', icon: '🥊' },
+            { id: 'F1', label: 'F1', icon: '🏎️' }
+        ];
+
+        const FALLBACK_EVENTS = [
+            {
+                id: 'evt-1', sport: 'Fútbol', league: 'LaLiga EA Sports', time: 'Hoy · 21:00', eventState: 'pre', statusText: 'Demo',
+                title: 'Real Madrid vs FC Barcelona',
+                mainMarket: { name: 'Resultado final (1X2)', outcomes: [
+                    { id: 'e1-1', label: 'Real Madrid', short: '1', odds: 2.05 },
+                    { id: 'e1-x', label: 'Empate', short: 'X', odds: 3.60 },
+                    { id: 'e1-2', label: 'FC Barcelona', short: '2', odds: 3.40 }
+                ]},
+                extraMarkets: [
+                    { name: 'Ambos equipos marcan', outcomes: [{ id: 'e1-by', label: 'Sí', short: 'Sí', odds: 1.58 }, { id: 'e1-bn', label: 'No', short: 'No', odds: 2.30 }] }
+                ]
+            },
+            {
+                id: 'evt-2', sport: 'Baloncesto', league: 'NBA', time: 'Mañana · 02:30', eventState: 'pre', statusText: 'Demo',
+                title: 'LA Lakers vs Boston Celtics',
+                mainMarket: { name: 'Ganador del partido', outcomes: [
+                    { id: 'e2-1', label: 'LA Lakers', short: 'LAL', odds: 2.20 },
+                    { id: 'e2-2', label: 'Boston Celtics', short: 'BOS', odds: 1.70 }
+                ]},
+                extraMarkets: []
+            }
+        ];
+
+        let EVENTS = [...FALLBACK_EVENTS];
+
+        let state = {
+            token: localStorage.getItem(TOKEN_KEY) || null,
+            user: null,
+            season: '',
+            activeTab: 'cartelera',
+            activeSport: 'Todos',
+            activeBetsSubtab: 'pendientes',
+            balance: 1000.00,
+            betSlip: [],
+            slipMode: 'simple',
+            stake: 25,
+            bets: [],
+            ranking: []
+        };
+
+        // ==========================================
+        // HELPERS API Y AUTENTICACIÓN
+        // ==========================================
+        async function apiFetch(url, options = {}) {
+            const headers = { ...(options.headers || {}) };
+            if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+            const res = await fetch(url, { ...options, headers });
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 401 && state.token) {
+                logout(false);
+                throw new Error(data.detail || 'Sesión caducada');
+            }
+            if (!res.ok) throw new Error(data.detail || `Error HTTP ${res.status}`);
+            return data;
+        }
+
+        function setAuthMode(mode) {
+            authMode = mode;
+            const isReg = mode === 'register';
+            document.getElementById('auth-tab-login').className = `py-2 rounded-lg text-sm font-bold transition ${!isReg ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`;
+            document.getElementById('auth-tab-register').className = `py-2 rounded-lg text-sm font-bold transition ${isReg ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`;
+            document.getElementById('auth-avatar-field').classList.toggle('hidden', !isReg);
+            document.getElementById('auth-submit-btn').textContent = isReg ? 'Crear cuenta y entrar' : 'Iniciar sesión';
+            document.getElementById('auth-error').classList.add('hidden');
+        }
+
+        async function handleAuthSubmit(e) {
+            e.preventDefault();
+            const username = document.getElementById('auth-username').value.trim();
+            const password = document.getElementById('auth-password').value;
+            const errEl = document.getElementById('auth-error');
+            errEl.classList.add('hidden');
+
+            try {
+                let data;
+                if (authMode === 'register') {
+                    const formData = new FormData();
+                    formData.append('username', username);
+                    formData.append('password', password);
+                    const fileInput = document.getElementById('auth-avatar');
+                    if (fileInput.files[0]) formData.append('avatar', fileInput.files[0]);
+                    data = await apiFetch('/api/register', { method: 'POST', body: formData });
+                } else {
+                    data = await apiFetch('/api/login', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ username, password })
+                    });
+                }
+
+                state.token = data.token;
+                state.user = data.user;
+                state.balance = data.user.balance;
+                localStorage.setItem(TOKEN_KEY, data.token);
+                document.getElementById('auth-overlay').classList.add('hidden');
+                showToast(`¡Bienvenido, ${data.user.username}!`, 'success');
+                await refreshAllUserData();
+            } catch (err) {
+                errEl.textContent = err.message;
+                errEl.classList.remove('hidden');
+            }
+        }
+
+        async function uploadNewAvatar(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            const formData = new FormData();
+            formData.append('avatar', file);
+            try {
+                const data = await apiFetch('/api/me/avatar', { method: 'POST', body: formData });
+                state.user.avatar_url = data.avatar_url;
+                updateHeader();
+                renderRanking();
+                showToast('Foto de perfil actualizada.', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }
+
+        function logout(showMsg = true) {
+            state.token = null;
+            state.user = null;
+            state.bets = [];
+            state.ranking = [];
+            localStorage.removeItem(TOKEN_KEY);
+            document.getElementById('auth-overlay').classList.remove('hidden');
+            if (showMsg) showToast('Has cerrado sesión.', 'info');
+        }
+
+        async function loadGroupInfo() {
+            try {
+                const info = await fetch('/api/info').then(r => r.json());
+                state.season = info.season;
+                document.getElementById('auth-group-info').textContent = `Grupo cerrado · ${info.users_count}/${info.max_users} jugadores`;
+                document.getElementById('header-season').textContent = `Temporada ${info.season}`;
+            } catch (_) {}
+        }
+
+        async function refreshAllUserData() {
+            if (!state.token) return;
+            try {
+                const [meRes, betsRes, rankRes] = await Promise.all([
+                    apiFetch('/api/me'),
+                    apiFetch('/api/bets'),
+                    apiFetch('/api/ranking')
+                ]);
+                state.user = meRes.user;
+                state.balance = meRes.user.balance;
+                state.season = meRes.season;
+                state.bets = betsRes.bets;
+                state.ranking = rankRes.ranking;
+                updateHeader();
+                renderBetSlip();
+                renderMyBets();
+                renderRanking();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        // ==========================================
+        // ESPN LIVE EVENTS
+        // ==========================================
+        function americanToDecimal(val) {
+            const num = Number(val);
+            if (!val || isNaN(num) || num === 0) return null;
+            return Number((num > 0 ? (num / 100 + 1) : (100 / Math.abs(num) + 1)).toFixed(2));
+        }
+
+        function parseESPNFeed(json, feed) {
+            return (json.events || []).map(ev => {
+                const comp = ev.competitions?.[0];
+                if (!comp) return null;
+                const c = comp.competitors || [];
+                const home = c.find(x => x.homeAway === 'home') || c[0];
+                const away = c.find(x => x.homeAway === 'away') || c[1];
+                if (!home || !away) return null;
+                const hName = home.team?.shortDisplayName || home.athlete?.shortName || 'Local';
+                const aName = away.team?.shortDisplayName || away.athlete?.shortName || 'Visitante';
+                const odds = comp.odds?.[0];
+                const evId = `espn-${ev.id}`;
+                const outcomes = [{ id: `${evId}-1`, label: hName, short: hName, odds: americanToDecimal(odds?.homeTeamOdds?.moneyLine) || Number((1.6 + Math.random()).toFixed(2)) }];
+                if (feed.hasDraw) outcomes.push({ id: `${evId}-x`, label: 'Empate', short: 'X', odds: Number((3.1 + Math.random() * 0.6).toFixed(2)) });
+                outcomes.push({ id: `${evId}-2`, label: aName, short: aName, odds: americanToDecimal(odds?.awayTeamOdds?.moneyLine) || Number((1.8 + Math.random() * 1.4).toFixed(2)) });
+                return {
+                    id: evId, sport: feed.sport, league: feed.league, title: `${hName} vs ${aName}`,
+                    homeLogo: home.team?.logo || null, awayLogo: away.team?.logo || null,
+                    homeScore: home.score ?? '-', awayScore: away.score ?? '-',
+                    time: new Date(ev.date).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+                    eventState: ev.status?.type?.state || 'pre', statusText: ev.status?.type?.shortDetail || '',
+                    mainMarket: { name: feed.hasDraw ? 'Resultado final (1X2)' : 'Ganador del encuentro', outcomes },
+                    extraMarkets: []
+                };
+            }).filter(Boolean);
+        }
+
+        async function loadLiveEvents(manual = false) {
+            const badge = document.getElementById('data-source-badge');
+            badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>Cargando ESPN...`;
+            try {
+                const res = await Promise.allSettled(ESPN_FEEDS.map(async f => parseESPNFeed(await (await fetch(f.url)).json(), f)));
+                const live = res.filter(r => r.status === 'fulfilled').flatMap(r => r.value);
+                if (live.length > 0) {
+                    EVENTS = live;
+                    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 text-[11px] font-bold uppercase tracking-wider';
+                    badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ESPN En Vivo · ${live.length} eventos`;
+                    if (manual) showToast(`Actualizados ${live.length} eventos reales.`, 'success');
+                } else {
+                    EVENTS = [...FALLBACK_EVENTS];
+                    badge.innerHTML = `Sin eventos hoy · Demo`;
+                }
+            } catch {
+                EVENTS = [...FALLBACK_EVENTS];
+                badge.innerHTML = `Modo Demo`;
+            }
+            renderEvents();
+        }
+
+        // ==========================================
+        // UI Y FORMATO
+        // ==========================================
+        function formatEuro(n) {
+            return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2 }).format(n);
+        }
+
+        function showToast(msg, type = 'success') {
+            const c = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            const cls = type === 'success' ? 'border-emerald-500/50 text-emerald-300' : type === 'error' ? 'border-rose-500/50 text-rose-300' : 'border-sky-500/50 text-sky-300';
+            el.className = `pointer-events-auto px-4 py-3 rounded-xl bg-slate-900 border shadow-xl text-xs font-semibold ${cls}`;
+            el.textContent = msg;
+            c.appendChild(el);
+            setTimeout(() => el.remove(), 3200);
+        }
+
+        function updateHeader() {
+            if (state.user) {
+                document.getElementById('header-username').textContent = state.user.username;
+                const av = document.getElementById('header-avatar');
+                av.innerHTML = state.user.avatar_url
+                    ? `<img src="${state.user.avatar_url}" class="w-full h-full object-cover" alt="">`
+                    : state.user.username[0].toUpperCase();
+            }
+            document.getElementById('header-balance').textContent = formatEuro(state.balance);
+            const pendingCount = state.bets.filter(b => b.status === 'pending').length;
+            ['nav-pending-badge', 'nav-pending-badge-mobile'].forEach(id => {
+                const el = document.getElementById(id);
+                el.textContent = pendingCount;
+                el.classList.toggle('hidden', pendingCount === 0);
+            });
+            document.getElementById('banner-open-bets').textContent = pendingCount;
+            const rankIdx = state.ranking.findIndex(r => r.isUser);
+            document.getElementById('banner-rank').innerHTML = rankIdx >= 0 ? `#${rankIdx + 1} <span class="text-xs text-slate-400">de ${state.ranking.length}</span>` : '#-';
+        }
+
+        function switchTab(tabId) {
+            state.activeTab = tabId;
+            document.querySelectorAll('.view-section').forEach(s => s.classList.add('hidden'));
+            document.getElementById(`view-${tabId}`).classList.remove('hidden');
+            document.querySelectorAll('.nav-tab').forEach(b => {
+                const active = b.dataset.tab === tabId;
+                b.classList.toggle('bg-slate-800', active);
+                b.classList.toggle('text-white', active);
+                b.classList.toggle('text-slate-400', !active);
+            });
+            document.getElementById('mobile-slip-bar').classList.toggle('hidden', tabId !== 'cartelera');
+            if (tabId === 'mis-apuestas') renderMyBets();
+            if (tabId === 'ranking') renderRanking();
+        }
+
+        function renderSportFilters() {
+            document.getElementById('sport-filters').innerHTML = SPORTS.map(s => {
+                const active = state.activeSport === s.id;
+                return `<button onclick="state.activeSport='${s.id}';renderSportFilters();renderEvents();" class="shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition ${active ? 'bg-emerald-500 border-emerald-400 text-slate-950' : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'}">${s.icon} ${s.label}</button>`;
+            }).join('');
+        }
+
+        function renderEvents() {
+            const list = state.activeSport === 'Todos' ? EVENTS : EVENTS.filter(e => e.sport === state.activeSport);
+            const c = document.getElementById('events-container');
+            if (!list.length) {
+                c.innerHTML = `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-400">No hay eventos disponibles para este deporte hoy.</div>`;
+                return;
+            }
+            c.innerHTML = list.map(ev => {
+                const locked = ev.eventState && ev.eventState !== 'pre';
+                const cols = ev.mainMarket.outcomes.length === 3 ? 'grid-cols-3' : 'grid-cols-2';
+                return `
+                    <article class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
+                        <div class="flex items-center justify-between gap-2 mb-3 text-xs">
+                            <span class="font-semibold text-slate-300">${ev.sport} · <span class="text-slate-400">${ev.league}</span></span>
+                            <span class="px-2.5 py-0.5 rounded-full font-semibold ${locked ? 'bg-slate-800 text-slate-400' : 'bg-emerald-500/10 text-emerald-400'}">${locked ? (ev.statusText || 'Cerrado') : ev.time}</span>
+                        </div>
+                        <h3 class="text-base sm:text-lg font-extrabold text-white mb-3">${ev.title}</h3>
+                        <div class="grid ${cols} gap-2.5">
+                            ${ev.mainMarket.outcomes.map(o => {
+                                const sel = state.betSlip.some(i => i.outcomeId === o.id);
+                                return `<button ${locked ? 'disabled' : ''} onclick="toggleSelection('${ev.id}','${ev.mainMarket.name}','${o.id}','${o.label}',${o.odds})" class="odd-btn ${sel ? 'selected' : ''} ${locked ? 'opacity-45 cursor-not-allowed' : 'hover:border-emerald-500/60'} flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"><span class="odd-label text-slate-400 truncate">${o.short}</span><span class="odd-val font-extrabold text-white tabular-nums">${o.odds.toFixed(2)}</span></button>`;
+                            }).join('')}
+                        </div>
+                    </article>`;
+            }).join('');
+        }
+
+        function toggleSelection(eventId, marketName, outcomeId, label, odds) {
+            const ev = EVENTS.find(e => e.id === eventId);
+            if (!ev) return;
+            const idx = state.betSlip.findIndex(i => i.outcomeId === outcomeId);
+            if (idx > -1) state.betSlip.splice(idx, 1);
+            else {
+                const sameM = state.betSlip.findIndex(i => i.eventId === eventId && i.marketName === marketName);
+                if (sameM > -1) state.betSlip.splice(sameM, 1);
+                state.betSlip.push({ eventId, eventTitle: ev.title, marketName, outcomeId, label, odds });
+            }
+            if (state.betSlip.length < 2) state.slipMode = 'simple';
+            renderEvents();
+            renderBetSlip();
+        }
+
+        function renderBetSlip() {
+            const count = state.betSlip.length;
+            const totalOdds = state.slipMode === 'combinada' ? state.betSlip.reduce((a, s) => a * s.odds, 1) : (count === 1 ? state.betSlip[0].odds : 0);
+            const totalStake = state.slipMode === 'combinada' ? state.stake : state.stake * count;
+            const payout = state.slipMode === 'combinada' ? state.stake * totalOdds : state.betSlip.reduce((a, s) => a + state.stake * s.odds, 0);
+
+            const html = count === 0
+                ? `<div class="p-8 text-center text-slate-400 text-sm">Tu boleto está vacío. Selecciona cuotas en la cartelera.</div>`
+                : `<div class="p-4 border-b border-slate-800 flex justify-between"><span class="font-bold text-white">Boleto (${count})</span><button onclick="state.betSlip=[];renderEvents();renderBetSlip();" class="text-xs text-slate-400 hover:text-rose-400">Vaciar</button></div>
+                   <div class="p-3 grid grid-cols-2 gap-1 bg-slate-950 border-b border-slate-800">
+                     <button onclick="state.slipMode='simple';renderBetSlip();" class="py-1.5 rounded-lg text-xs font-bold ${state.slipMode==='simple'?'bg-slate-800 text-white':'text-slate-400'}">Simple</button>
+                     <button onclick="if(${count}>=2){state.slipMode='combinada';renderBetSlip();}" class="py-1.5 rounded-lg text-xs font-bold ${state.slipMode==='combinada'?'bg-emerald-500 text-slate-950':'text-slate-400'}">Combinada</button>
+                   </div>
+                   <div class="max-h-60 overflow-y-auto divide-y divide-slate-800">${state.betSlip.map(s => `<div class="p-3 flex justify-between items-center text-xs"><div><p class="text-slate-400">${s.eventTitle}</p><p class="font-bold text-emerald-400">${s.label}</p></div><span class="font-extrabold text-white">@${s.odds.toFixed(2)}</span></div>`).join('')}</div>
+                   <div class="p-4 bg-slate-950/60 border-t border-slate-800 space-y-3">
+                     <input type="number" min="1" value="${state.stake}" oninput="state.stake=Math.max(0,parseFloat(this.value)||0);renderBetSlip();" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-bold text-white">
+                     <div class="flex justify-between text-xs"><span class="text-slate-400">Total apostado</span><span class="font-bold text-white">${formatEuro(totalStake)}</span></div>
+                     <div class="flex justify-between text-sm"><span class="font-bold text-slate-200">Ganancia potencial</span><span class="font-extrabold text-emerald-400">${formatEuro(payout)}</span></div>
+                     <button onclick="placeBet()" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm">Confirmar Apuesta</button>
+                   </div>`;
+
+            document.getElementById('desktop-slip-container').innerHTML = html;
+            document.getElementById('mobile-slip-container').innerHTML = html;
+            document.getElementById('mobile-slip-count').textContent = count;
+            document.getElementById('mobile-slip-odds').textContent = count === 0 ? 'Vacío' : (state.slipMode === 'combinada' ? `Cuota ${totalOdds.toFixed(2)}` : `${count} sel.`);
+        }
+
+        function toggleMobileSlip(open) {
+            document.getElementById('mobile-slip-overlay').classList.toggle('hidden', !open);
+            document.getElementById('mobile-slip-drawer').classList.toggle('translate-y-full', !open);
+        }
+
+        async function placeBet() {
+            if (!state.betSlip.length || state.stake <= 0) return;
+            try {
+                const res = await apiFetch('/api/bets', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: state.slipMode, stake: state.stake, selections: state.betSlip })
+                });
+                state.betSlip = [];
+                state.slipMode = 'simple';
+                state.balance = res.balance;
+                toggleMobileSlip(false);
+                showToast(`Apuesta guardada (-${formatEuro(res.charged)}).`, 'success');
+                renderEvents();
+                await refreshAllUserData();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }
+
+        function switchBetsSubtab(sub) {
+            state.activeBetsSubtab = sub;
+            renderMyBets();
+        }
+
+        async function resolveBet(betId, isWin) {
+            try {
+                await apiFetch(`/api/bets/${betId}/resolve`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ is_win: isWin })
+                });
+                showToast(isWin ? '¡Apuesta ganada!' : 'Apuesta marcada como fallada.', isWin ? 'success' : 'error');
+                await refreshAllUserData();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }
+
+        function renderMyBets() {
+            const pending = state.bets.filter(b => b.status === 'pending');
+            const resolved = state.bets.filter(b => b.status !== 'pending');
+            document.getElementById('count-pendientes').textContent = pending.length;
+            document.getElementById('count-resueltas').textContent = resolved.length;
+            const list = state.activeBetsSubtab === 'pendientes' ? pending : resolved;
+            const c = document.getElementById('bets-list-container');
+            if (!list.length) {
+                c.innerHTML = `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-400">No tienes apuestas ${state.activeBetsSubtab}.</div>`;
+                return;
+            }
+            c.innerHTML = list.map(b => `
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                    <div class="px-5 py-3 bg-slate-950/60 border-b border-slate-800 flex justify-between text-xs">
+                        <span class="font-bold uppercase text-slate-300">${b.mode} · ${b.id} · ${b.createdAt}</span>
+                        <span class="font-bold ${b.status==='won'?'text-emerald-400':b.status==='lost'?'text-rose-400':'text-amber-400'}">${b.status==='won'?'Ganada':b.status==='lost'?'Fallada':'Pendiente'}</span>
+                    </div>
+                    <div class="p-4 space-y-2">${b.selections.map(s => `<div class="flex justify-between text-sm"><span>${s.eventTitle} — <b class="text-white">${s.label}</b></span><span class="text-emerald-400 font-bold">@${Number(s.odds).toFixed(2)}</span></div>`).join('')}</div>
+                    <div class="px-5 py-3 bg-slate-950/40 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <span>Apostado: <b class="text-white">${formatEuro(b.stake)}</b> · Potencial: <b class="text-emerald-400">${formatEuro(b.potentialPayout)}</b></span>
+                        ${b.status === 'pending' ? `<div class="flex gap-2"><button onclick="resolveBet('${b.id}',true)" class="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold">✓ Acierto</button><button onclick="resolveBet('${b.id}',false)" class="px-3 py-1 rounded-lg bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold">✕ Fallo</button></div>` : ''}
+                    </div>
+                </div>`).join('');
+        }
+
+        function renderRanking() {
+            document.getElementById('ranking-season-subtitle').textContent = `Temporada actual: ${state.season}`;
+            const medals = ['🥇', '🥈', '🥉'];
+            document.getElementById('ranking-podium').innerHTML = state.ranking.slice(0, 3).map((p, i) => `
+                <div class="bg-slate-900 border ${p.isUser ? 'border-emerald-500/50' : 'border-slate-800'} rounded-2xl p-4 flex items-center gap-3">
+                    <span class="text-2xl">${medals[i]}</span>
+                    <div class="min-w-0"><p class="font-bold text-white truncate">${p.name}</p><p class="text-emerald-400 font-extrabold">${formatEuro(p.balance)}</p></div>
+                </div>`).join('');
+
+            document.getElementById('ranking-table-body').innerHTML = state.ranking.map((p, i) => {
+                const total = p.won + p.lost;
+                const wr = total > 0 ? Math.round((p.won / total) * 100) : 0;
+                const roi = p.staked > 0 ? (((p.returned - p.staked) / p.staked) * 100) : 0;
+                const avatarHtml = p.avatarUrl
+                    ? `<img src="${p.avatarUrl}" class="w-8 h-8 rounded-full object-cover border border-slate-700" alt="">`
+                    : `<div class="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-extrabold text-xs">${p.avatar}</div>`;
+                return `
+                    <tr class="${p.isUser ? 'bg-emerald-500/5' : ''}">
+                        <td class="py-3 px-4 text-center font-extrabold">${i + 1}</td>
+                        <td class="py-3 px-4"><div class="flex items-center gap-3">${avatarHtml}<div><p class="font-bold text-white">${p.name} ${p.isUser ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">TÚ</span>' : ''}</p><p class="text-[11px] text-slate-500">${p.won}G - ${p.lost}P</p></div></div></td>
+                        <td class="py-3 px-4 text-right font-extrabold text-white tabular-nums">${formatEuro(p.balance)}</td>
+                        <td class="py-3 px-4 text-right text-slate-300 tabular-nums">${wr}%</td>
+                        <td class="py-3 px-4 text-right font-bold tabular-nums ${roi>=0?'text-emerald-400':'text-rose-400'}">${roi>=0?'+':''}${roi.toFixed(1)}%</td>
+                        <td class="py-3 px-4 text-center text-xs font-bold">${p.streak > 0 ? `🔥 ${p.streak}` : p.streak < 0 ? `❄️ ${Math.abs(p.streak)}` : '-'}</td>
+                    </tr>`;
+            }).join('');
+        }
+
+        window.addEventListener('DOMContentLoaded', async () => {
+            renderSportFilters();
+            renderEvents();
+            renderBetSlip();
+            loadLiveEvents();
+            await loadGroupInfo();
+            if (state.token) {
+                document.getElementById('auth-overlay').classList.add('hidden');
+                await refreshAllUserData();
+            }
+        });
+    </script>
+</body>
+</html>
