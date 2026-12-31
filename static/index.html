@@ -613,7 +613,14 @@
                             <span class="font-semibold text-slate-300">${ev.sport} · <span class="text-slate-400">${ev.league}</span></span>
                             <span class="px-2.5 py-0.5 rounded-full font-semibold ${locked ? 'bg-slate-800 text-slate-400' : 'bg-emerald-500/10 text-emerald-400'}">${locked ? (ev.statusText || 'Cerrado') : ev.time}</span>
                         </div>
-                        <h3 class="text-base sm:text-lg font-extrabold text-white mb-3">${ev.title}</h3>
+                        ${(ev.homeLogo || ev.awayLogo)
+                            ? `<div class="flex items-center gap-2.5 mb-3">
+                                   ${ev.homeLogo ? `<img src="${ev.homeLogo}" alt="" class="w-7 h-7 object-contain shrink-0">` : ''}
+                                   <h3 class="text-base sm:text-lg font-extrabold text-white leading-tight">${ev.title}</h3>
+                                   ${ev.awayLogo ? `<img src="${ev.awayLogo}" alt="" class="w-7 h-7 object-contain shrink-0">` : ''}
+                               </div>`
+                            : `<h3 class="text-base sm:text-lg font-extrabold text-white mb-3">${ev.title}</h3>`
+                        }
                         <div class="grid ${cols} gap-2.5">
                             ${ev.mainMarket.outcomes.map(o => {
                                 const sel = state.betSlip.some(i => i.outcomeId === o.id);
