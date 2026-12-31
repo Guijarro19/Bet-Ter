@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 # CONFIGURACIÓN GENERAL
 # ==========================================
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "better.db"
+DB_PATH = Path(os.environ.get("BETTER_DB_PATH") or BASE_DIR / "better.db")
 STATIC_DIR = BASE_DIR / "static"
 AVATARS_DIR = STATIC_DIR / "avatars"
 

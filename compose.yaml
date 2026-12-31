@@ -1,0 +1,23 @@
+services:
+  better:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Solo local por defecto. BETTER_BIND=0.0.0.0 lo abre a la red.
+      - "${BETTER_BIND:-127.0.0.1}:${BETTER_PORT:-8000}:8000"
+    environment:
+      BETTER_SECRET_KEY: ${BETTER_SECRET_KEY:?Define BETTER_SECRET_KEY en .env (ver .env.example)}
+      # Decide cuándo cambia el mes (reinicio de temporada)
+      TZ: ${TZ:-Europe/Madrid}
+    volumes:
+      - db:/data
+      - avatars:/app/static/avatars
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  db:
+  avatars:
+
