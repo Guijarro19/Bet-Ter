@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import bcrypt
+import httpx
 import jwt
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Header, UploadFile, status
 from fastapi.responses import FileResponse
@@ -31,6 +32,79 @@ JWT_EXPIRE_DAYS = 30
 SECRET_KEY = os.environ.get("BETTER_SECRET_KEY") or secrets.token_hex(32)
 
 AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+
+ESPN_URLS = {
+    "espn_soccer_laliga": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard",
+    "espn_soccer_champions": "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard",
+    "espn_soccer_premier": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
+    "espn_nba": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+    "espn_ufc": "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard",
+}
+
+
+# ==========================================
+# CONSULTA Y EVALUACIÓN CONTRA ESPN
+# ==========================================
+def fetch_espn_events_map() -> dict:
+    """Descarga los eventos actuales de ESPN y devuelve un diccionario keyed por 'espn-<id>'."""
+    events_map = {}
+    with httpx.Client(timeout=8.0) as client:
+        for url in ESPN_URLS.values():
+            try:
+                res = client.get(url)
+                if res.status_code != 200:
+                    continue
+                data = res.json()
+                for ev in data.get("events", []):
+                    comp = (ev.get("competitions") or [None])[0]
+                    if not comp:
+                        continue
+                    competitors = comp.get("competitors", [])
+                    home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else None)
+                    away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else None)
+                    if not home or not away:
+                        continue
+
+                    ev_id = f"espn-{ev['id']}"
+                    state = (ev.get("status", {}).get("type", {}) or {}).get("state", "pre")
+                    home_name = (home.get("team") or {}).get("shortDisplayName") or (home.get("athlete") or {}).get("shortName") or ""
+                    away_name = (away.get("team") or {}).get("shortDisplayName") or (away.get("athlete") or {}).get("shortName") or ""
+                    home_score = int(home["score"]) if str(home.get("score", "")).isdigit() else None
+                    away_score = int(away["score"]) if str(away.get("score", "")).isdigit() else None
+
+                    events_map[ev_id] = {
+                        "state": state,  # 'pre', 'in', 'post'
+                        "home_name": home_name,
+                        "away_name": away_name,
+                        "home_score": home_score,
+                        "away_score": away_score,
+                    }
+            except Exception:
+                continue
+    return events_map
+
+
+def evaluate_selection(sel: dict, ev_info: dict) -> Optional[bool]:
+    """
+    Devuelve True (acierto), False (fallo) o None (aún no terminado o no evaluable).
+    """
+    if ev_info["state"] != "post":
+        return None
+    hs, aws = ev_info["home_score"], ev_info["away_score"]
+    if hs is None or aws is None:
+        return None
+
+    label = (sel.get("label") or "").strip().lower()
+    home_name = ev_info["home_name"].strip().lower()
+    away_name = ev_info["away_name"].strip().lower()
+
+    if label == "empate":
+        return hs == aws
+    if label == home_name or (sel.get("outcomeId") or "").endswith("-1"):
+        return hs > aws
+    if label == away_name or (sel.get("outcomeId") or "").endswith("-2"):
+        return aws > hs
+    return None
 
 
 # ==========================================
@@ -234,10 +308,6 @@ class PlaceBetRequest(BaseModel):
     mode: str = Field(..., pattern="^(simple|combinada)$")
     stake: float = Field(..., gt=0)
     selections: List[BetSelection] = Field(..., min_length=1)
-
-
-class ResolveBetRequest(BaseModel):
-    is_win: bool
 
 
 # ==========================================
@@ -458,6 +528,16 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
             status_code=400, detail="Una apuesta combinada necesita al menos 2 selecciones."
         )
 
+    # Verificar contra ESPN que ningún evento haya comenzado ni finalizado
+    espn_map = fetch_espn_events_map()
+    for s in data.selections:
+        if s.eventId and s.eventId in espn_map:
+            if espn_map[s.eventId]["state"] != "pre":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"El evento '{s.eventTitle}' ya ha comenzado o finalizado. Apuesta bloqueada.",
+                )
+
     total_stake = round(data.stake if data.mode == "combinada" else data.stake * count, 2)
 
     conn = get_db()
@@ -525,42 +605,45 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
     return {"balance": new_balance, "charged": total_stake}
 
 
-@app.post("/api/bets/{bet_id}/resolve")
-def resolve_bet(
-    bet_id: str,
-    data: ResolveBetRequest,
-    user: dict = Depends(get_current_user),
-):
-    """Permite simular o liquidar una apuesta pendiente (útil para pruebas o gestión)."""
+@app.post("/api/bets/sync")
+def sync_pending_bets():
+    """Comprueba todas las apuestas pendientes contra ESPN y liquida las finalizadas."""
+    espn_map = fetch_espn_events_map()
     conn = get_db()
     cur = conn.cursor()
-    bet = cur.execute(
-        "SELECT id, user_id, potential_payout, status FROM bets WHERE id = ? AND user_id = ?",
-        (bet_id, user["id"]),
-    ).fetchone()
-    if not bet:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Apuesta no encontrada.")
-    if bet["status"] != "pending":
-        conn.close()
-        raise HTTPException(status_code=400, detail="La apuesta ya estaba resuelta.")
 
-    new_status = "won" if data.is_win else "lost"
-    cur.execute("UPDATE bets SET status = ? WHERE id = ?", (new_status, bet_id))
+    pending = cur.execute(
+        "SELECT id, user_id, potential_payout, selections_json FROM bets WHERE status = 'pending'"
+    ).fetchall()
 
-    fresh_balance = cur.execute(
-        "SELECT balance FROM users WHERE id = ?", (user["id"],)
-    ).fetchone()["balance"]
+    settled_count = 0
+    for b in pending:
+        selections = json.loads(b["selections_json"])
+        results = []
+        for s in selections:
+            ev_id = s.get("eventId")
+            ev_info = espn_map.get(ev_id) if ev_id else None
+            if not ev_info:
+                results.append(None)
+                continue
+            results.append(evaluate_selection(s, ev_info))
 
-    if data.is_win:
-        fresh_balance = round(fresh_balance + bet["potential_payout"], 2)
-        cur.execute(
-            "UPDATE users SET balance = ? WHERE id = ?", (fresh_balance, user["id"])
-        )
+        # Si alguna selección falló, toda la apuesta (simple o combinada) está perdida
+        if False in results:
+            cur.execute("UPDATE bets SET status = 'lost' WHERE id = ?", (b["id"],))
+            settled_count += 1
+        # Si todas las selecciones están acertadas (sin None), la apuesta está ganada
+        elif all(r is True for r in results) and len(results) > 0:
+            cur.execute("UPDATE bets SET status = 'won' WHERE id = ?", (b["id"],))
+            cur.execute(
+                "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?",
+                (b["potential_payout"], b["user_id"]),
+            )
+            settled_count += 1
 
     conn.commit()
     conn.close()
-    return {"status": new_status, "balance": fresh_balance}
+    return {"settled": settled_count}
 
 
 @app.get("/api/ranking")

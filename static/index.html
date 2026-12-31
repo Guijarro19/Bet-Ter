@@ -196,11 +196,16 @@
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                         <h2 class="text-2xl font-extrabold text-white tracking-tight">Mis Apuestas</h2>
-                        <p class="text-sm text-slate-400">Apuestas guardadas en la temporada actual.</p>
+                        <p class="text-sm text-slate-400">Las apuestas se liquidan automáticamente al finalizar cada partido.</p>
                     </div>
-                    <div class="inline-flex bg-slate-900 border border-slate-800 p-1 rounded-xl self-start sm:self-auto">
-                        <button onclick="switchBetsSubtab('pendientes')" id="subtab-pendientes" class="px-4 py-1.5 rounded-lg text-sm font-semibold bg-slate-800 text-white transition">Pendientes (<span id="count-pendientes">0</span>)</button>
-                        <button onclick="switchBetsSubtab('resueltas')" id="subtab-resueltas" class="px-4 py-1.5 rounded-lg text-sm font-semibold text-slate-400 hover:text-white transition">Resueltas (<span id="count-resueltas">0</span>)</button>
+                    <div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                        <button onclick="syncResults()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold transition">
+                            Actualizar resultados
+                        </button>
+                        <div class="inline-flex bg-slate-900 border border-slate-800 p-1 rounded-xl">
+                            <button onclick="switchBetsSubtab('pendientes')" id="subtab-pendientes" class="px-4 py-1.5 rounded-lg text-sm font-semibold bg-slate-800 text-white transition">Pendientes (<span id="count-pendientes">0</span>)</button>
+                            <button onclick="switchBetsSubtab('resueltas')" id="subtab-resueltas" class="px-4 py-1.5 rounded-lg text-sm font-semibold text-slate-400 hover:text-white transition">Resueltas (<span id="count-resueltas">0</span>)</button>
+                        </div>
                     </div>
                 </div>
                 <div id="bets-list-container" class="space-y-4"></div>
@@ -440,6 +445,8 @@
         async function refreshAllUserData() {
             if (!state.token) return;
             try {
+                // Sincroniza automáticamente las apuestas finalizadas antes de pintar
+                await apiFetch('/api/bets/sync', { method: 'POST' }).catch(() => {});
                 const [meRes, betsRes, rankRes] = await Promise.all([
                     apiFetch('/api/me'),
                     apiFetch('/api/bets'),
@@ -456,6 +463,20 @@
                 renderRanking();
             } catch (err) {
                 console.error(err);
+            }
+        }
+
+        async function syncResults() {
+            try {
+                const res = await apiFetch('/api/bets/sync', { method: 'POST' });
+                if (res.settled > 0) {
+                    showToast(`Se han liquidado ${res.settled} apuesta(s) automáticamente.`, 'success');
+                } else {
+                    showToast('No hay partidos finalizados pendientes de liquidar.', 'info');
+                }
+                await refreshAllUserData();
+            } catch (err) {
+                showToast(err.message, 'error');
             }
         }
 
@@ -675,20 +696,6 @@
             renderMyBets();
         }
 
-        async function resolveBet(betId, isWin) {
-            try {
-                await apiFetch(`/api/bets/${betId}/resolve`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ is_win: isWin })
-                });
-                showToast(isWin ? '¡Apuesta ganada!' : 'Apuesta marcada como fallada.', isWin ? 'success' : 'error');
-                await refreshAllUserData();
-            } catch (err) {
-                showToast(err.message, 'error');
-            }
-        }
-
         function renderMyBets() {
             const pending = state.bets.filter(b => b.status === 'pending');
             const resolved = state.bets.filter(b => b.status !== 'pending');
@@ -709,7 +716,7 @@
                     <div class="p-4 space-y-2">${b.selections.map(s => `<div class="flex justify-between text-sm"><span>${s.eventTitle} — <b class="text-white">${s.label}</b></span><span class="text-emerald-400 font-bold">@${Number(s.odds).toFixed(2)}</span></div>`).join('')}</div>
                     <div class="px-5 py-3 bg-slate-950/40 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
                         <span>Apostado: <b class="text-white">${formatEuro(b.stake)}</b> · Potencial: <b class="text-emerald-400">${formatEuro(b.potentialPayout)}</b></span>
-                        ${b.status === 'pending' ? `<div class="flex gap-2"><button onclick="resolveBet('${b.id}',true)" class="px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold">✓ Acierto</button><button onclick="resolveBet('${b.id}',false)" class="px-3 py-1 rounded-lg bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold">✕ Fallo</button></div>` : ''}
+                        ${b.status === 'pending' ? `<span class="text-[11px] text-slate-500">Se liquida automáticamente al finalizar el partido</span>` : ''}
                     </div>
                 </div>`).join('');
         }
