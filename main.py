@@ -177,6 +177,18 @@ def init_db() -> None:
         """
     )
 
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+        );
+        """
+    )
+
     # Inicializar temporada activa si no existe
     row = cur.execute("SELECT value FROM meta WHERE key = 'current_season'").fetchone()
     if row is None:
@@ -308,6 +320,10 @@ class PlaceBetRequest(BaseModel):
     mode: str = Field(..., pattern="^(simple|combinada)$")
     stake: float = Field(..., gt=0)
     selections: List[BetSelection] = Field(..., min_length=1)
+
+
+class ChatMessageRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=500)
 
 
 # ==========================================
@@ -701,3 +717,63 @@ def get_ranking(user: dict = Depends(get_current_user)):
 
     conn.close()
     return {"season": season, "ranking": ranking, "max_users": MAX_USERS}
+
+
+@app.get("/api/chat")
+def get_chat_messages(user: dict = Depends(get_current_user)):
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT m.id, m.content, m.created_at, u.id AS user_id, u.username, u.avatar_url
+        FROM messages m
+        JOIN users u ON u.id = m.user_id
+        ORDER BY m.id DESC
+        LIMIT 100
+        """
+    ).fetchall()
+    conn.close()
+
+    messages = [
+        {
+            "id": r["id"],
+            "content": r["content"],
+            "createdAt": r["created_at"],
+            "username": r["username"],
+            "avatarUrl": r["avatar_url"],
+            "avatar": r["username"][0].upper(),
+            "isUser": r["user_id"] == user["id"],
+        }
+        for r in reversed(rows)
+    ]
+    return {"messages": messages}
+
+
+@app.post("/api/chat")
+def post_chat_message(
+    data: ChatMessageRequest,
+    user: dict = Depends(get_current_user),
+):
+    text = data.content.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="El mensaje no puede estar vacío.")
+
+    now_label = datetime.now().strftime("%d/%m · %H:%M")
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO messages (user_id, content, created_at) VALUES (?, ?, ?)",
+        (user["id"], text, now_label),
+    )
+    msg_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+
+    return {
+        "id": msg_id,
+        "content": text,
+        "createdAt": now_label,
+        "username": user["username"],
+        "avatarUrl": user["avatar_url"],
+        "avatar": user["username"][0].upper(),
+        "isUser": True,
+    }
