@@ -4,6 +4,7 @@ Bet-Ter es un proyecto de amigos para amigos, una liga de apuesta ideal para tus
 
 ```
 echo "BETTER_SECRET_KEY=$(openssl rand -hex 32)" > .env
+echo "BETTER_INVITE_CODE=$(openssl rand -hex 6)" >> .env
 docker compose up -d --build
 ```
 
