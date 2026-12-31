@@ -1,8 +1,12 @@
 import json
+import logging
 import os
+import random
 import secrets
-import shutil
 import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,7 +15,7 @@ from typing import List, Optional
 import bcrypt
 import httpx
 import jwt
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Header, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Header, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -30,58 +34,143 @@ JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_DAYS = 30
 # En producción define la variable de entorno BETTER_SECRET_KEY
 SECRET_KEY = os.environ.get("BETTER_SECRET_KEY") or secrets.token_hex(32)
+# Código que hay que dar para registrarse. Sin definir, el registro queda abierto.
+INVITE_CODE = os.environ.get("BETTER_INVITE_CODE", "").strip()
+
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_BYTES = 72  # límite de bcrypt
+MAX_AVATAR_BYTES = 2 * 1024 * 1024
+MAX_BODY_BYTES = MAX_AVATAR_BYTES + 64 * 1024
 
 AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+logger = logging.getLogger("uvicorn.error")
 
-ESPN_URLS = {
-    "espn_soccer_laliga": "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard",
-    "espn_soccer_champions": "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard",
-    "espn_soccer_premier": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
-    "espn_nba": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
-    "espn_ufc": "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard",
-}
+ESPN_BASE_URL = "https://site.api.espn.com/apis/site/v2/sports"
+ESPN_FEEDS = [
+    {"sport": "Fútbol", "league": "LaLiga", "path": "soccer/esp.1", "has_draw": True},
+    {"sport": "Fútbol", "league": "Champions League", "path": "soccer/uefa.champions", "has_draw": True},
+    {"sport": "Fútbol", "league": "Premier League", "path": "soccer/eng.1", "has_draw": True},
+    {"sport": "Baloncesto", "league": "NBA", "path": "basketball/nba", "has_draw": False},
+    {"sport": "MMA", "league": "UFC", "path": "mma/ufc", "has_draw": False},
+]
+ESPN_CACHE_SECONDS = 60
+ESPN_RETRY_SECONDS = 10
 
 
 # ==========================================
 # CONSULTA Y EVALUACIÓN CONTRA ESPN
 # ==========================================
+def american_to_decimal(value) -> Optional[float]:
+    if str(value).strip().upper() == "EVEN":
+        return 2.0
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not 100 <= abs(num) <= 100000:
+        return None
+    return max(1.01, round(num / 100 + 1 if num > 0 else 100 / abs(num) + 1, 2))
+
+
+def moneyline_odds(odds: dict, side: str) -> Optional[float]:
+    """Cuota decimal de 'home' o 'away': la de cierre y, si no hay, la de apertura."""
+    line = (odds.get("moneyline") or {}).get(side) or {}
+    for moment in ("close", "open"):
+        value = american_to_decimal((line.get(moment) or {}).get("odds"))
+        if value:
+            return value
+    return american_to_decimal((odds.get(f"{side}TeamOdds") or {}).get("moneyLine"))
+
+
+def parse_espn_event(ev: dict, feed: dict) -> Optional[dict]:
+    comp = (ev.get("competitions") or [None])[0]
+    if not comp or not str(ev.get("id", "")).isdigit():
+        return None
+    competitors = comp.get("competitors") or []
+    if len(competitors) < 2:
+        return None
+    home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+    away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+
+    def name(c: dict, default: str) -> str:
+        return (c.get("team") or {}).get("shortDisplayName") or (c.get("athlete") or {}).get("shortName") or default
+
+    def score(c: dict) -> Optional[int]:
+        return int(c["score"]) if str(c.get("score", "")).isdigit() else None
+
+    ev_id = f"espn-{ev['id']}"
+    home_name, away_name = name(home, "Local"), name(away, "Visitante")
+    status_type = (ev.get("status") or {}).get("type") or {}
+    odds = (comp.get("odds") or [None])[0] or {}
+    # Sin cuota de ESPN se inventa una, siempre la misma para el mismo evento
+    rng = random.Random(ev_id)
+    default_home, default_draw, default_away = 1.6 + rng.random(), 3.1 + rng.random() * 0.6, 1.8 + rng.random() * 1.4
+
+    outcomes = [
+        {"id": f"{ev_id}-1", "label": home_name, "odds": moneyline_odds(odds, "home") or round(default_home, 2)}
+    ]
+    if feed["has_draw"]:
+        draw = american_to_decimal((odds.get("drawOdds") or {}).get("moneyLine"))
+        outcomes.append({"id": f"{ev_id}-x", "label": "Empate", "odds": draw or round(default_draw, 2)})
+    outcomes.append(
+        {"id": f"{ev_id}-2", "label": away_name, "odds": moneyline_odds(odds, "away") or round(default_away, 2)}
+    )
+
+    return {
+        "id": ev_id,
+        "sport": feed["sport"],
+        "league": feed["league"],
+        "title": f"{home_name} vs {away_name}",
+        "date": ev["date"],
+        "starts_at": datetime.fromisoformat(ev["date"].replace("Z", "+00:00")),
+        "state": status_type.get("state", "pre"),  # 'pre', 'in', 'post'
+        "status_text": status_type.get("shortDetail") or "",
+        "home_name": home_name,
+        "away_name": away_name,
+        "home_logo": (home.get("team") or {}).get("logo"),
+        "away_logo": (away.get("team") or {}).get("logo"),
+        "home_score": score(home),
+        "away_score": score(away),
+        "market": "Resultado final (1X2)" if feed["has_draw"] else "Ganador del encuentro",
+        "outcomes": outcomes,
+    }
+
+
+def fetch_espn_feed(feed: dict) -> List[dict]:
+    try:
+        res = httpx.get(f"{ESPN_BASE_URL}/{feed['path']}/scoreboard", timeout=8.0)
+        res.raise_for_status()
+        raw_events = res.json().get("events") or []
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("ESPN no responde para %s: %s", feed["league"], exc)
+        return []
+
+    events = []
+    for raw in raw_events:
+        try:
+            event = parse_espn_event(raw, feed)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning("Evento de ESPN ignorado en %s: %r", feed["league"], exc)
+            continue
+        if event:
+            events.append(event)
+    return events
+
+
+_espn_lock = threading.Lock()
+_espn_cache: dict = {"events": {}, "expires": 0.0}
+
+
 def fetch_espn_events_map() -> dict:
-    """Descarga los eventos actuales de ESPN y devuelve un diccionario keyed por 'espn-<id>'."""
-    events_map = {}
-    with httpx.Client(timeout=8.0) as client:
-        for url in ESPN_URLS.values():
-            try:
-                res = client.get(url)
-                if res.status_code != 200:
-                    continue
-                data = res.json()
-                for ev in data.get("events", []):
-                    comp = (ev.get("competitions") or [None])[0]
-                    if not comp:
-                        continue
-                    competitors = comp.get("competitors", [])
-                    home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else None)
-                    away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else None)
-                    if not home or not away:
-                        continue
-
-                    ev_id = f"espn-{ev['id']}"
-                    state = (ev.get("status", {}).get("type", {}) or {}).get("state", "pre")
-                    home_name = (home.get("team") or {}).get("shortDisplayName") or (home.get("athlete") or {}).get("shortName") or ""
-                    away_name = (away.get("team") or {}).get("shortDisplayName") or (away.get("athlete") or {}).get("shortName") or ""
-                    home_score = int(home["score"]) if str(home.get("score", "")).isdigit() else None
-                    away_score = int(away["score"]) if str(away.get("score", "")).isdigit() else None
-
-                    events_map[ev_id] = {
-                        "state": state,  # 'pre', 'in', 'post'
-                        "home_name": home_name,
-                        "away_name": away_name,
-                        "home_score": home_score,
-                        "away_score": away_score,
-                    }
-            except Exception:
-                continue
-    return events_map
+    """Eventos de ESPN por 'espn-<id>', cacheados para no repetir peticiones."""
+    with _espn_lock:
+        if time.monotonic() >= _espn_cache["expires"]:
+            with ThreadPoolExecutor(max_workers=len(ESPN_FEEDS)) as pool:
+                feeds = list(pool.map(fetch_espn_feed, ESPN_FEEDS))
+            events = {ev["id"]: ev for feed in feeds for ev in feed}
+            _espn_cache["events"] = events
+            _espn_cache["expires"] = time.monotonic() + (ESPN_CACHE_SECONDS if events else ESPN_RETRY_SECONDS)
+        return _espn_cache["events"]
 
 
 def evaluate_selection(sel: dict, ev_info: dict) -> Optional[bool]:
@@ -258,7 +347,98 @@ def hash_password(plain_password: str) -> str:
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
+    encoded = plain_password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        return False
+    return bcrypt.checkpw(encoded, password_hash.encode("utf-8"))
+
+
+class RateLimiter:
+    """Límite de intentos en memoria, por clave y ventana de tiempo."""
+
+    def __init__(self, window_seconds: int):
+        self.window = window_seconds
+        self.attempts: dict = {}
+        self.lock = threading.Lock()
+
+    def acquire(self, limits: dict) -> None:
+        """Apunta un intento en cada clave, o lanza 429 si alguna está agotada."""
+        now = time.monotonic()
+        with self.lock:
+            self.attempts = {
+                key: recent
+                for key, times in self.attempts.items()
+                if (recent := [t for t in times if now - t < self.window])
+            }
+            if any(len(self.attempts.get(key, [])) >= limit for key, limit in limits.items()):
+                raise HTTPException(
+                    status_code=429, detail="Demasiados intentos. Espera unos minutos."
+                )
+            for key in limits:
+                self.attempts.setdefault(key, []).append(now)
+
+    def release(self, limits: dict) -> None:
+        """Descuenta un intento que resultó correcto."""
+        with self.lock:
+            for key in limits:
+                if self.attempts.get(key):
+                    self.attempts[key].pop()
+
+
+auth_limiter = RateLimiter(window_seconds=300)
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "desconocida"
+
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def read_avatar(avatar: UploadFile) -> tuple:
+    """Valida extensión, tamaño y firma de la imagen. Devuelve (nombre, contenido)."""
+    if Path(avatar.filename or "").suffix.lower() not in IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400, detail="Formato de imagen no válido (usa JPG, PNG, WEBP o GIF)."
+        )
+    content = avatar.file.read(MAX_AVATAR_BYTES + 1)
+    if len(content) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="La imagen no puede superar los 2 MB.")
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = ".png"
+    elif content.startswith(b"\xff\xd8\xff"):
+        ext = ".jpg"
+    elif content.startswith((b"GIF87a", b"GIF89a")):
+        ext = ".gif"
+    elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        ext = ".webp"
+    else:
+        raise HTTPException(status_code=400, detail="El fichero no es una imagen válida.")
+    return f"{secrets.token_hex(12)}{ext}", content
+
+
+class BodySizeLimitMiddleware:
+    """Corta las peticiones demasiado grandes antes de que lleguen al disco."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                raise HTTPException(status_code=413, detail="Petición demasiado grande.")
+            return message
+
+        await self.app(scope, limited_receive, send)
 
 
 def create_token(user_id: int, username: str) -> str:
@@ -304,22 +484,20 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> dic
 # ==========================================
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=24)
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class BetSelection(BaseModel):
-    eventId: Optional[str] = None
-    eventTitle: str
-    marketName: str
-    outcomeId: Optional[str] = None
-    label: str
-    odds: float = Field(..., gt=1.0)
+    eventId: str
+    outcomeId: str
+    # Cuota que vio el jugador: solo sirve para avisarle si ha cambiado
+    odds: float = Field(..., gt=1.0, allow_inf_nan=False)
 
 
 class PlaceBetRequest(BaseModel):
     mode: str = Field(..., pattern="^(simple|combinada)$")
-    stake: float = Field(..., gt=0)
-    selections: List[BetSelection] = Field(..., min_length=1)
+    stake: float = Field(..., ge=0.01, le=1_000_000, allow_inf_nan=False)
+    selections: List[BetSelection] = Field(..., min_length=1, max_length=20)
 
 
 class ChatMessageRequest(BaseModel):
@@ -333,10 +511,13 @@ class ChatMessageRequest(BaseModel):
 async def lifespan(app: FastAPI):
     init_db()
     ensure_monthly_reset()
+    if not INVITE_CODE:
+        logger.warning("BETTER_INVITE_CODE sin definir: cualquiera puede registrarse.")
     yield
 
 
 app = FastAPI(title="Bet-Ter API", lifespan=lifespan)
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
 
 # Servir archivos estáticos y avatares subidos
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -361,76 +542,99 @@ def get_info():
         "users_count": count,
         "max_users": MAX_USERS,
         "initial_balance": INITIAL_BALANCE,
+        "invite_required": bool(INVITE_CODE),
         "recent_winners": [dict(w) for w in winners],
+    }
+
+
+@app.get("/api/events")
+def list_events():
+    return {
+        "events": [
+            {
+                "id": ev["id"],
+                "sport": ev["sport"],
+                "league": ev["league"],
+                "title": ev["title"],
+                "homeLogo": ev["home_logo"],
+                "awayLogo": ev["away_logo"],
+                "date": ev["date"],
+                "eventState": ev["state"],
+                "statusText": ev["status_text"],
+                "mainMarket": {"name": ev["market"], "outcomes": ev["outcomes"]},
+            }
+            for ev in fetch_espn_events_map().values()
+        ]
     }
 
 
 @app.post("/api/register")
 def register(
+    request: Request,
     username: str = Form(...),
     password: str = Form(...),
+    invite_code: str = Form(default=""),
     avatar: Optional[UploadFile] = File(default=None),
 ):
     ensure_monthly_reset()
+    if INVITE_CODE:
+        limits = {("registro", client_ip(request)): 10}
+        auth_limiter.acquire(limits)
+        if not secrets.compare_digest(invite_code.strip().encode("utf-8"), INVITE_CODE.encode("utf-8")):
+            raise HTTPException(status_code=403, detail="Código de invitación incorrecto.")
+        auth_limiter.release(limits)
+
     clean_user = username.strip()
     if len(clean_user) < 2 or len(clean_user) > 24:
         raise HTTPException(
             status_code=400, detail="El nombre de usuario debe tener entre 2 y 24 caracteres."
         )
-    if len(password) < 4:
+    if len(password) < MIN_PASSWORD_LENGTH:
         raise HTTPException(
-            status_code=400, detail="La contraseña debe tener al menos 4 caracteres."
+            status_code=400,
+            detail=f"La contraseña debe tener al menos {MIN_PASSWORD_LENGTH} caracteres.",
         )
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise HTTPException(status_code=400, detail="La contraseña es demasiado larga.")
+
+    # Foto de perfil opcional
+    filename, avatar_bytes, avatar_url = None, b"", None
+    if avatar and avatar.filename:
+        filename, avatar_bytes = read_avatar(avatar)
+        avatar_url = f"/static/avatars/{filename}"
+    pw_hash = hash_password(password)
 
     conn = get_db()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
+        # Bloquea la escritura: el límite de jugadores no se puede saltar en paralelo
+        cur.execute("BEGIN IMMEDIATE")
 
-    # Límite estricto de 20 jugadores
-    total_users = cur.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-    if total_users >= MAX_USERS:
-        conn.close()
-        raise HTTPException(
-            status_code=403,
-            detail=f"Grupo completo: se ha alcanzado el límite de {MAX_USERS} jugadores.",
-        )
-
-    existing = cur.execute(
-        "SELECT id FROM users WHERE username = ?", (clean_user,)
-    ).fetchone()
-    if existing:
-        conn.close()
-        raise HTTPException(
-            status_code=409,
-            detail="Ese nombre de usuario ya está en uso. Elige otro.",
-        )
-
-    # Guardar foto de perfil opcional
-    avatar_url = None
-    if avatar and avatar.filename:
-        ext = Path(avatar.filename).suffix.lower()
-        if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-            conn.close()
+        total_users = cur.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        if total_users >= MAX_USERS:
             raise HTTPException(
-                status_code=400, detail="Formato de imagen no válido (usa JPG, PNG, WEBP o GIF)."
+                status_code=403,
+                detail=f"Grupo completo: se ha alcanzado el límite de {MAX_USERS} jugadores.",
             )
-        filename = f"{secrets.token_hex(12)}{ext}"
-        dest_path = AVATARS_DIR / filename
-        with dest_path.open("wb") as buffer:
-            shutil.copyfileobj(avatar.file, buffer)
-        avatar_url = f"/static/avatars/{filename}"
+        if cur.execute("SELECT id FROM users WHERE username = ?", (clean_user,)).fetchone():
+            raise HTTPException(
+                status_code=409,
+                detail="Ese nombre de usuario ya está en uso. Elige otro.",
+            )
 
-    pw_hash = hash_password(password)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    cur.execute(
-        """
-        INSERT INTO users (username, password_hash, avatar_url, balance, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (clean_user, pw_hash, avatar_url, INITIAL_BALANCE, now_iso),
-    )
-    user_id = cur.lastrowid
-    conn.commit()
-    conn.close()
+        cur.execute(
+            """
+            INSERT INTO users (username, password_hash, avatar_url, balance, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (clean_user, pw_hash, avatar_url, INITIAL_BALANCE, datetime.now(timezone.utc).isoformat()),
+        )
+        user_id = cur.lastrowid
+        if filename:
+            (AVATARS_DIR / filename).write_bytes(avatar_bytes)
+        conn.commit()
+    finally:
+        conn.close()
 
     token = create_token(user_id, clean_user)
     return {
@@ -445,9 +649,12 @@ def register(
 
 
 @app.post("/api/login")
-def login(data: LoginRequest):
+def login(data: LoginRequest, request: Request):
     ensure_monthly_reset()
     clean_user = data.username.strip()
+    ip = client_ip(request)
+    limits = {("login", ip, clean_user.lower()): 10, ("login", ip): 50}
+    auth_limiter.acquire(limits)
     conn = get_db()
     user = conn.execute(
         "SELECT id, username, password_hash, avatar_url, balance FROM users WHERE username = ?",
@@ -459,6 +666,7 @@ def login(data: LoginRequest):
         raise HTTPException(
             status_code=401, detail="Usuario o contraseña incorrectos."
         )
+    auth_limiter.release(limits)
 
     token = create_token(user["id"], user["username"])
     return {
@@ -482,15 +690,8 @@ def update_avatar(
     avatar: UploadFile = File(...),
     user: dict = Depends(get_current_user),
 ):
-    ext = Path(avatar.filename or "").suffix.lower()
-    if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        raise HTTPException(
-            status_code=400, detail="Formato de imagen no válido (usa JPG, PNG, WEBP o GIF)."
-        )
-    filename = f"{secrets.token_hex(12)}{ext}"
-    dest_path = AVATARS_DIR / filename
-    with dest_path.open("wb") as buffer:
-        shutil.copyfileobj(avatar.file, buffer)
+    filename, content = read_avatar(avatar)
+    (AVATARS_DIR / filename).write_bytes(content)
     avatar_url = f"/static/avatars/{filename}"
 
     conn = get_db()
@@ -499,6 +700,8 @@ def update_avatar(
     )
     conn.commit()
     conn.close()
+    if user["avatar_url"]:
+        (AVATARS_DIR / Path(user["avatar_url"]).name).unlink(missing_ok=True)
     return {"avatar_url": avatar_url}
 
 
@@ -544,85 +747,94 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
             status_code=400, detail="Una apuesta combinada necesita al menos 2 selecciones."
         )
 
-    # Verificar contra ESPN que ningún evento haya comenzado ni finalizado
+    if data.mode == "combinada" and len({s.eventId for s in data.selections}) < count:
+        raise HTTPException(
+            status_code=400, detail="Una combinada no puede repetir el mismo evento."
+        )
+
+    # El evento, el resultado y la cuota salen siempre del servidor, nunca del cliente
     espn_map = fetch_espn_events_map()
+    selections = []
     for s in data.selections:
-        if s.eventId and s.eventId in espn_map:
-            if espn_map[s.eventId]["state"] != "pre":
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"El evento '{s.eventTitle}' ya ha comenzado o finalizado. Apuesta bloqueada.",
-                )
+        event = espn_map.get(s.eventId)
+        outcome = next((o for o in event["outcomes"] if o["id"] == s.outcomeId), None) if event else None
+        if not outcome:
+            raise HTTPException(
+                status_code=400,
+                detail="No se puede verificar uno de los eventos. Actualiza la cartelera.",
+            )
+        if event["state"] != "pre" or event["starts_at"] <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=400,
+                detail=f"El evento '{event['title']}' ya ha comenzado o finalizado. Apuesta bloqueada.",
+            )
+        if abs(outcome["odds"] - s.odds) > 0.001:
+            raise HTTPException(
+                status_code=409,
+                detail=f"La cuota de '{outcome['label']}' ha cambiado a {outcome['odds']:.2f}. Revisa el boleto.",
+            )
+        selections.append(
+            {
+                "eventId": event["id"],
+                "eventTitle": event["title"],
+                "marketName": event["market"],
+                "outcomeId": outcome["id"],
+                "label": outcome["label"],
+                "odds": outcome["odds"],
+            }
+        )
 
-    total_stake = round(data.stake if data.mode == "combinada" else data.stake * count, 2)
-
-    conn = get_db()
-    cur = conn.cursor()
-    fresh_user = cur.execute(
-        "SELECT balance FROM users WHERE id = ?", (user["id"],)
-    ).fetchone()
-    if not fresh_user or fresh_user["balance"] < total_stake:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Saldo insuficiente para esta apuesta.")
-
-    new_balance = round(fresh_user["balance"] - total_stake, 2)
-    cur.execute("UPDATE users SET balance = ? WHERE id = ?", (new_balance, user["id"]))
+    stake = round(data.stake, 2)
+    if data.mode == "combinada":
+        total_stake = stake
+        total_odds = 1.0
+        for sel in selections:
+            total_odds *= sel["odds"]
+        tickets = [(round(total_odds, 2), selections)]
+    else:
+        total_stake = round(stake * count, 2)
+        tickets = [(sel["odds"], [sel]) for sel in selections]
 
     now_label = datetime.now().strftime("%d/%m · %H:%M")
-
-    if data.mode == "combinada":
-        total_odds = 1.0
-        for s in data.selections:
-            total_odds *= s.odds
-        total_odds = round(total_odds, 2)
-        potential_payout = round(total_stake * total_odds, 2)
-        bet_id = f"BET-{secrets.randbelow(9000) + 1000}"
-        cur.execute(
-            """
-            INSERT INTO bets (id, user_id, season_id, mode, stake, total_odds, potential_payout, status, selections_json, created_at)
-            VALUES (?, ?, ?, 'combinada', ?, ?, ?, 'pending', ?, ?)
-            """,
-            (
-                bet_id,
-                user["id"],
-                season,
-                total_stake,
-                total_odds,
-                potential_payout,
-                json.dumps([s.model_dump() for s in data.selections], ensure_ascii=False),
-                now_label,
-            ),
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        # Comprobar y cobrar en una sola sentencia: dos apuestas a la vez no gastan el mismo saldo
+        charged = cur.execute(
+            "UPDATE users SET balance = ROUND(balance - ?, 2) WHERE id = ? AND balance >= ?",
+            (total_stake, user["id"], total_stake),
         )
-    else:
-        for s in data.selections:
-            bet_id = f"BET-{secrets.randbelow(9000) + 1000}"
-            stake_each = round(data.stake, 2)
-            odds_val = round(s.odds, 2)
-            potential_payout = round(stake_each * odds_val, 2)
+        if charged.rowcount != 1:
+            raise HTTPException(status_code=400, detail="Saldo insuficiente para esta apuesta.")
+        for ticket_odds, ticket_selections in tickets:
             cur.execute(
                 """
                 INSERT INTO bets (id, user_id, season_id, mode, stake, total_odds, potential_payout, status, selections_json, created_at)
-                VALUES (?, ?, ?, 'simple', ?, ?, ?, 'pending', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
                 """,
                 (
-                    bet_id,
+                    f"BET-{secrets.token_hex(8)}",
                     user["id"],
                     season,
-                    stake_each,
-                    odds_val,
-                    potential_payout,
-                    json.dumps([s.model_dump()], ensure_ascii=False),
+                    data.mode,
+                    stake,
+                    ticket_odds,
+                    round(stake * ticket_odds, 2),
+                    json.dumps(ticket_selections, ensure_ascii=False),
                     now_label,
                 ),
             )
-
-    conn.commit()
-    conn.close()
+        new_balance = cur.execute(
+            "SELECT balance FROM users WHERE id = ?", (user["id"],)
+        ).fetchone()["balance"]
+        conn.commit()
+    finally:
+        conn.close()
     return {"balance": new_balance, "charged": total_stake}
 
 
 @app.post("/api/bets/sync")
-def sync_pending_bets():
+def sync_pending_bets(user: dict = Depends(get_current_user)):
     """Comprueba todas las apuestas pendientes contra ESPN y liquida las finalizadas."""
     espn_map = fetch_espn_events_map()
     conn = get_db()
@@ -646,16 +858,22 @@ def sync_pending_bets():
 
         # Si alguna selección falló, toda la apuesta (simple o combinada) está perdida
         if False in results:
-            cur.execute("UPDATE bets SET status = 'lost' WHERE id = ?", (b["id"],))
-            settled_count += 1
+            cur.execute(
+                "UPDATE bets SET status = 'lost' WHERE id = ? AND status = 'pending'", (b["id"],)
+            )
+            settled_count += cur.rowcount
         # Si todas las selecciones están acertadas (sin None), la apuesta está ganada
         elif all(r is True for r in results) and len(results) > 0:
-            cur.execute("UPDATE bets SET status = 'won' WHERE id = ?", (b["id"],))
             cur.execute(
-                "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?",
-                (b["potential_payout"], b["user_id"]),
+                "UPDATE bets SET status = 'won' WHERE id = ? AND status = 'pending'", (b["id"],)
             )
-            settled_count += 1
+            # Solo paga quien la liquida: otra sincronización simultánea ya no la encuentra pendiente
+            if cur.rowcount == 1:
+                cur.execute(
+                    "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?",
+                    (b["potential_payout"], b["user_id"]),
+                )
+                settled_count += 1
 
     conn.commit()
     conn.close()
