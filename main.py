@@ -63,6 +63,8 @@ VOID_STATUSES = {"STATUS_CANCELED", "STATUS_POSTPONED", "STATUS_ABANDONED"}
 NO_WINNER_GRACE = timedelta(hours=12)
 # Evento que ESPN ya no conoce o nunca da por terminado: se devuelve el dinero
 UNRESOLVED_GRACE = timedelta(days=3)
+# Margen para que un evento acabe y se liquide antes del reinicio mensual
+MONTH_END_MARGIN = timedelta(hours=4)
 
 
 # ==========================================
@@ -818,6 +820,12 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
             raise HTTPException(
                 status_code=400,
                 detail=f"El evento '{event['title']}' ya ha comenzado o finalizado. Apuesta bloqueada.",
+            )
+        # Si se cobrase tras el reinicio de saldos, apostar a final de mes saldría gratis
+        if (event["starts_at"] + MONTH_END_MARGIN).astimezone().strftime("%Y-%m") != season:
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{event['title']}' termina en otra temporada. Podrás apostar cuando empiece el mes.",
             )
         if abs(outcome["odds"] - s.odds) > 0.001:
             raise HTTPException(
