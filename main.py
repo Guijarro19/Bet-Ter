@@ -56,6 +56,14 @@ ESPN_FEEDS = [
 ESPN_CACHE_SECONDS = 60
 ESPN_RETRY_SECONDS = 10
 
+SETTLE_EVERY_SECONDS = 300  # liquidación automática
+SETTLE_MIN_INTERVAL = 60  # por mucho que se pulse sincronizar
+VOID_STATUSES = {"STATUS_CANCELED", "STATUS_POSTPONED", "STATUS_ABANDONED"}
+# Sin ganador: se espera por si ESPN aún no lo ha publicado, y luego se devuelve el dinero
+NO_WINNER_GRACE = timedelta(hours=12)
+# Evento que ESPN ya no conoce o nunca da por terminado: se devuelve el dinero
+UNRESOLVED_GRACE = timedelta(days=3)
+
 
 # ==========================================
 # CONSULTA Y EVALUACIÓN CONTRA ESPN
@@ -82,9 +90,8 @@ def moneyline_odds(odds: dict, side: str) -> Optional[float]:
     return american_to_decimal((odds.get(f"{side}TeamOdds") or {}).get("moneyLine"))
 
 
-def parse_espn_event(ev: dict, feed: dict) -> Optional[dict]:
-    comp = (ev.get("competitions") or [None])[0]
-    if not comp or not str(ev.get("id", "")).isdigit():
+def parse_espn_event(ev: dict, comp: dict, feed: dict) -> Optional[dict]:
+    if not str(ev.get("id", "")).isdigit() or not str(comp.get("id", "")).isdigit():
         return None
     competitors = comp.get("competitors") or []
     if len(competitors) < 2:
@@ -95,42 +102,50 @@ def parse_espn_event(ev: dict, feed: dict) -> Optional[dict]:
     def name(c: dict, default: str) -> str:
         return (c.get("team") or {}).get("shortDisplayName") or (c.get("athlete") or {}).get("shortName") or default
 
-    def score(c: dict) -> Optional[int]:
-        return int(c["score"]) if str(c.get("score", "")).isdigit() else None
-
-    ev_id = f"espn-{ev['id']}"
+    # Una velada de UFC es un solo evento con muchos combates
+    ev_id = f"espn-{ev['id']}" if comp["id"] == ev["id"] else f"espn-{ev['id']}-{comp['id']}"
     home_name, away_name = name(home, "Local"), name(away, "Visitante")
-    status_type = (ev.get("status") or {}).get("type") or {}
+    status_type = (comp.get("status") or ev.get("status") or {}).get("type") or {}
+    date = comp.get("date") or ev["date"]
     odds = (comp.get("odds") or [None])[0] or {}
     # Sin cuota de ESPN se inventa una, siempre la misma para el mismo evento
     rng = random.Random(ev_id)
     default_home, default_draw, default_away = 1.6 + rng.random(), 3.1 + rng.random() * 0.6, 1.8 + rng.random() * 1.4
 
     outcomes = [
-        {"id": f"{ev_id}-1", "label": home_name, "odds": moneyline_odds(odds, "home") or round(default_home, 2)}
+        {
+            "id": f"{ev_id}-1",
+            "label": home_name,
+            "odds": moneyline_odds(odds, "home") or round(default_home, 2),
+            "competitor": str(home["id"]),
+        }
     ]
     if feed["has_draw"]:
         draw = american_to_decimal((odds.get("drawOdds") or {}).get("moneyLine"))
-        outcomes.append({"id": f"{ev_id}-x", "label": "Empate", "odds": draw or round(default_draw, 2)})
+        outcomes.append({"id": f"{ev_id}-x", "label": "Empate", "odds": draw or round(default_draw, 2), "competitor": "draw"})
     outcomes.append(
-        {"id": f"{ev_id}-2", "label": away_name, "odds": moneyline_odds(odds, "away") or round(default_away, 2)}
+        {
+            "id": f"{ev_id}-2",
+            "label": away_name,
+            "odds": moneyline_odds(odds, "away") or round(default_away, 2),
+            "competitor": str(away["id"]),
+        }
     )
 
     return {
         "id": ev_id,
+        "feed": feed["path"],
+        "espn_id": str(ev["id"]),
+        "competition_id": str(comp["id"]),
         "sport": feed["sport"],
         "league": feed["league"],
         "title": f"{home_name} vs {away_name}",
-        "date": ev["date"],
-        "starts_at": datetime.fromisoformat(ev["date"].replace("Z", "+00:00")),
+        "date": date,
+        "starts_at": datetime.fromisoformat(date.replace("Z", "+00:00")),
         "state": status_type.get("state", "pre"),  # 'pre', 'in', 'post'
         "status_text": status_type.get("shortDetail") or "",
-        "home_name": home_name,
-        "away_name": away_name,
         "home_logo": (home.get("team") or {}).get("logo"),
         "away_logo": (away.get("team") or {}).get("logo"),
-        "home_score": score(home),
-        "away_score": score(away),
         "market": "Resultado final (1X2)" if feed["has_draw"] else "Ganador del encuentro",
         "outcomes": outcomes,
     }
@@ -147,13 +162,14 @@ def fetch_espn_feed(feed: dict) -> List[dict]:
 
     events = []
     for raw in raw_events:
-        try:
-            event = parse_espn_event(raw, feed)
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            logger.warning("Evento de ESPN ignorado en %s: %r", feed["league"], exc)
-            continue
-        if event:
-            events.append(event)
+        for comp in raw.get("competitions") or []:
+            try:
+                event = parse_espn_event(raw, comp, feed)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                logger.warning("Evento de ESPN ignorado en %s: %r", feed["league"], exc)
+                continue
+            if event:
+                events.append(event)
     return events
 
 
@@ -173,27 +189,52 @@ def fetch_espn_events_map() -> dict:
         return _espn_cache["events"]
 
 
-def evaluate_selection(sel: dict, ev_info: dict) -> Optional[bool]:
-    """
-    Devuelve True (acierto), False (fallo) o None (aún no terminado o no evaluable).
-    """
-    if ev_info["state"] != "post":
-        return None
-    hs, aws = ev_info["home_score"], ev_info["away_score"]
-    if hs is None or aws is None:
+def fetch_espn_result(key: tuple) -> Optional[dict]:
+    """Evento por (feed, id), esté o no en la cartelera. {} si ya no existe, None si ESPN no responde."""
+    feed_path, espn_id = key
+    try:
+        res = httpx.get(f"{ESPN_BASE_URL}/{feed_path}/scoreboard/{espn_id}", timeout=8.0)
+        if res.status_code == 404:
+            return {}
+        res.raise_for_status()
+        data = res.json()
+        return data if isinstance(data, dict) else None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Resultado de ESPN no disponible para %s/%s: %s", feed_path, espn_id, exc)
         return None
 
-    label = (sel.get("label") or "").strip().lower()
-    home_name = ev_info["home_name"].strip().lower()
-    away_name = ev_info["away_name"].strip().lower()
 
-    if label == "empate":
-        return hs == aws
-    if label == home_name or (sel.get("outcomeId") or "").endswith("-1"):
-        return hs > aws
-    if label == away_name or (sel.get("outcomeId") or "").endswith("-2"):
-        return aws > hs
-    return None
+def evaluate_selection(sel: dict, raw: Optional[dict], now: datetime) -> Optional[str]:
+    """Devuelve 'won', 'lost', 'void' (se devuelve el dinero) o None (aún sin resultado)."""
+    if raw is None:
+        return None
+    elapsed = now - datetime.fromisoformat(sel["startsAt"])
+    unresolved = "void" if elapsed > UNRESOLVED_GRACE else None
+
+    comp = next((c for c in raw.get("competitions") or [] if str(c.get("id")) == sel["competitionId"]), None)
+    if not comp:
+        return unresolved
+    status_type = (comp.get("status") or raw.get("status") or {}).get("type") or {}
+    if status_type.get("name") in VOID_STATUSES:
+        return "void"
+    if not status_type.get("completed"):
+        return unresolved
+
+    competitors = {str(c.get("id")): c for c in comp.get("competitors") or []}
+    if sel["competitor"] != "draw" and sel["competitor"] not in competitors:
+        return "void"  # sustituido antes de competir
+
+    scores = {cid: int(c["score"]) for cid, c in competitors.items() if str(c.get("score", "")).isdigit()}
+    if len(scores) == 2:
+        best = max(scores.values())
+        leaders = [cid for cid, value in scores.items() if value == best]
+        winner = leaders[0] if len(leaders) == 1 else "draw"
+    else:
+        # UFC no tiene marcador: solo indica quién ganó
+        winner = next((cid for cid, c in competitors.items() if c.get("winner") is True), None)
+        if winner is None:
+            return "void" if elapsed > NO_WINNER_GRACE else None
+    return "won" if winner == sel["competitor"] else "lost"
 
 
 # ==========================================
@@ -305,6 +346,12 @@ def ensure_monthly_reset() -> str:
 
     row = cur.execute("SELECT value FROM meta WHERE key = 'current_season'").fetchone()
     saved_season = row["value"] if row else now_season
+
+    if saved_season != now_season:
+        # Con la escritura bloqueada se vuelve a mirar: otro hilo puede haber cerrado ya el mes
+        cur.execute("BEGIN IMMEDIATE")
+        row = cur.execute("SELECT value FROM meta WHERE key = 'current_season'").fetchone()
+        saved_season = row["value"] if row else now_season
 
     if saved_season != now_season:
         # Guardar ganador de la temporada cerrada
@@ -513,7 +560,11 @@ async def lifespan(app: FastAPI):
     ensure_monthly_reset()
     if not INVITE_CODE:
         logger.warning("BETTER_INVITE_CODE sin definir: cualquiera puede registrarse.")
+    stop = threading.Event()
+    worker = threading.Thread(target=settle_loop, args=(stop,), daemon=True)
+    worker.start()
     yield
+    stop.set()
 
 
 app = FastAPI(title="Bet-Ter API", lifespan=lifespan)
@@ -776,6 +827,11 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
         selections.append(
             {
                 "eventId": event["id"],
+                "feed": event["feed"],
+                "espnId": event["espn_id"],
+                "competitionId": event["competition_id"],
+                "competitor": outcome["competitor"],
+                "startsAt": event["starts_at"].isoformat(),
                 "eventTitle": event["title"],
                 "marketName": event["market"],
                 "outcomeId": outcome["id"],
@@ -833,51 +889,104 @@ def place_bet(data: PlaceBetRequest, user: dict = Depends(get_current_user)):
     return {"balance": new_balance, "charged": total_stake}
 
 
+_settle_lock = threading.Lock()
+_last_settle = float("-inf")
+
+
+def settle_pending_bets() -> int:
+    """Liquida las apuestas pendientes cuyos eventos ya han empezado. Devuelve cuántas."""
+    global _last_settle
+    if not _settle_lock.acquire(blocking=False):
+        return 0  # ya hay otra en marcha
+    try:
+        if time.monotonic() - _last_settle < SETTLE_MIN_INTERVAL:
+            return 0
+        _last_settle = time.monotonic()
+        ensure_monthly_reset()
+
+        conn = get_db()
+        try:
+            pending = conn.execute(
+                "SELECT id, user_id, stake, selections_json FROM bets WHERE status = 'pending'"
+            ).fetchall()
+            now = datetime.now(timezone.utc)
+            tickets = [(bet, json.loads(bet["selections_json"])) for bet in pending]
+            keys = {
+                (sel["feed"], sel["espnId"])
+                for _, selections in tickets
+                for sel in selections
+                if "espnId" in sel and datetime.fromisoformat(sel["startsAt"]) <= now
+            }
+            if not keys:
+                return 0
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                results = dict(zip(keys, pool.map(fetch_espn_result, keys)))
+
+            settled = 0
+            for bet, selections in tickets:
+                try:
+                    settled += settle_ticket(conn, bet, selections, results, now)
+                except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                    logger.warning("No se puede liquidar %s: %r", bet["id"], exc)
+            conn.commit()
+            return settled
+        finally:
+            conn.close()
+    finally:
+        _settle_lock.release()
+
+
+def settle_ticket(conn: sqlite3.Connection, bet, selections: list, results: dict, now: datetime) -> int:
+    outcomes = [
+        evaluate_selection(sel, results.get((sel["feed"], sel["espnId"])), now) if "espnId" in sel else None
+        for sel in selections
+    ]
+    if "lost" in outcomes:
+        status, odds, payout = "lost", None, 0.0
+    elif None in outcomes:
+        return 0
+    else:
+        # Lo anulado cuenta como cuota 1; si se anula todo, se devuelve lo apostado
+        odds = 1.0
+        for sel, outcome in zip(selections, outcomes):
+            if outcome == "won":
+                odds *= sel["odds"]
+        status = "won" if "won" in outcomes else "void"
+        odds = round(odds, 2)
+        payout = round(bet["stake"] * odds, 2)
+
+    # Solo paga quien la saca de pendiente, así nunca se cobra dos veces
+    claimed = conn.execute(
+        """
+        UPDATE bets SET status = ?, total_odds = COALESCE(?, total_odds),
+            potential_payout = CASE WHEN ? = 'lost' THEN potential_payout ELSE ? END
+        WHERE id = ? AND status = 'pending'
+        """,
+        (status, odds, status, payout, bet["id"]),
+    )
+    if claimed.rowcount != 1:
+        return 0
+    if payout:
+        conn.execute(
+            "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?", (payout, bet["user_id"])
+        )
+    return 1
+
+
+def settle_loop(stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            settled = settle_pending_bets()
+            if settled:
+                logger.info("Liquidadas %d apuestas", settled)
+        except Exception:
+            logger.exception("Fallo en la liquidación automática")
+        stop.wait(SETTLE_EVERY_SECONDS)
+
+
 @app.post("/api/bets/sync")
 def sync_pending_bets(user: dict = Depends(get_current_user)):
-    """Comprueba todas las apuestas pendientes contra ESPN y liquida las finalizadas."""
-    espn_map = fetch_espn_events_map()
-    conn = get_db()
-    cur = conn.cursor()
-
-    pending = cur.execute(
-        "SELECT id, user_id, potential_payout, selections_json FROM bets WHERE status = 'pending'"
-    ).fetchall()
-
-    settled_count = 0
-    for b in pending:
-        selections = json.loads(b["selections_json"])
-        results = []
-        for s in selections:
-            ev_id = s.get("eventId")
-            ev_info = espn_map.get(ev_id) if ev_id else None
-            if not ev_info:
-                results.append(None)
-                continue
-            results.append(evaluate_selection(s, ev_info))
-
-        # Si alguna selección falló, toda la apuesta (simple o combinada) está perdida
-        if False in results:
-            cur.execute(
-                "UPDATE bets SET status = 'lost' WHERE id = ? AND status = 'pending'", (b["id"],)
-            )
-            settled_count += cur.rowcount
-        # Si todas las selecciones están acertadas (sin None), la apuesta está ganada
-        elif all(r is True for r in results) and len(results) > 0:
-            cur.execute(
-                "UPDATE bets SET status = 'won' WHERE id = ? AND status = 'pending'", (b["id"],)
-            )
-            # Solo paga quien la liquida: otra sincronización simultánea ya no la encuentra pendiente
-            if cur.rowcount == 1:
-                cur.execute(
-                    "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?",
-                    (b["potential_payout"], b["user_id"]),
-                )
-                settled_count += 1
-
-    conn.commit()
-    conn.close()
-    return {"settled": settled_count}
+    return {"settled": settle_pending_bets()}
 
 
 @app.get("/api/ranking")
