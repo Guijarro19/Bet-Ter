@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.db
+.env
+.env.*
+static/avatars/*
+Dockerfile
+compose.yaml
+README.md
+
